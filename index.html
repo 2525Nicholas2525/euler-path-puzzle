@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>一筆書きパズル</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.2/babel.min.js"></script>
+<style>* { box-sizing: border-box; margin: 0; padding: 0; } body { background: #080e1a; }</style>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel">
+const { useState, useEffect, useRef } = React;
+const DIFF = {
+  easy:   { label: "やさしい", emoji: "🌱", nodes: [5,7],   edges: [5,9]   },
+  normal: { label: "ふつう",   emoji: "🔥", nodes: [7,11],  edges: [10,16] },
+  hard:   { label: "むずかしい", emoji: "💀", nodes: [10,15], edges: [16,24] },
+};
+const SZ = 420;
+function randInt(a,b){return Math.floor(Math.random()*(b-a+1))+a;}
+function edgeKey(a,b){return a<b?a+"-"+b:b+"-"+a;}
+function countEdges(adj){let c=0;for(let s of adj)c+=s.size;return c/2;}
+function generateGraph(diff){
+  const cfg=DIFF[diff],n=randInt(cfg.nodes[0],cfg.nodes[1]),pad=58;
+  let nodes=[];
+  for(let tries=0;nodes.length<n&&tries<4000;tries++){
+    const x=randInt(pad,SZ-pad),y=randInt(pad,SZ-pad);
+    const minD=diff==='easy'?68:diff==='normal'?58:50;
+    if(nodes.every(v=>Math.hypot(v.x-x,v.y-y)>minD))nodes.push({x,y});
+  }
+  const N=nodes.length;
+  let adj=Array.from({length:N},()=>new Set());
+  const perm=[...Array(N).keys()].sort(()=>Math.random()-0.5);
+  for(let i=1;i<N;i++){const a=perm[i],b=perm[randInt(0,i-1)];if(!adj[a].has(b)){adj[a].add(b);adj[b].add(a);}}
+  const targetE=randInt(cfg.edges[0],cfg.edges[1]),maxLen=diff==='easy'?215:diff==='normal'?188:168;
+  for(let att=0;countEdges(adj)<targetE&&att<9000;att++){
+    const a=randInt(0,N-1),b=randInt(0,N-1);
+    if(a!==b&&!adj[a].has(b)&&Math.hypot(nodes[a].x-nodes[b].x,nodes[a].y-nodes[b].y)<maxLen){adj[a].add(b);adj[b].add(a);}
+  }
+  for(let round=0;round<50;round++){
+    let odds=[];for(let i=0;i<N;i++)if(adj[i].size%2!==0)odds.push(i);
+    if(odds.length===0||odds.length===2)break;
+    const a=odds[0],b=odds[randInt(1,odds.length-1)];
+    if(adj[a].has(b)){adj[a].delete(b);adj[b].delete(a);}else{adj[a].add(b);adj[b].add(a);}
+  }
+  const kept=[...Array(N).keys()].filter(i=>adj[i].size>0);
+  const remap=new Array(N);kept.forEach((o,n)=>{remap[o]=n;});
+  const newNodes=kept.map(i=>nodes[i]),newAdj=kept.map(i=>new Set([...adj[i]].map(j=>remap[j])));
+  let edges=[];for(let i=0;i<newNodes.length;i++)for(let j of newAdj[i])if(j>i)edges.push([i,j]);
+  return{nodes:newNodes,adj:newAdj,edges};
+}
+function isBridgeInResidual(radj,N,u,v){
+  radj[u].delete(v);radj[v].delete(u);
+  const visited=new Set(),stack=[u];
+  while(stack.length){const node=stack.pop();if(!visited.has(node)){visited.add(node);for(const nb of radj[node])stack.push(nb);}}
+  radj[u].add(v);radj[v].add(u);return!visited.has(v);
+}
+function findHint(graph,currentNode,drawnEdges){
+  if(currentNode===null)return null;
+  const N=graph.nodes.length,radj=Array.from({length:N},()=>new Set());
+  for(const[a,b]of graph.edges){if(!drawnEdges.has(edgeKey(a,b))){radj[a].add(b);radj[b].add(a);}}
+  const neighbors=[...radj[currentNode]];if(!neighbors.length)return null;if(neighbors.length===1)return neighbors[0];
+  for(const nb of neighbors){if(!isBridgeInResidual(radj,N,currentNode,nb))return nb;}
+  return neighbors[0];
+}
+function App(){
+  const canvasRef=useRef(null),timerRef=useRef(null),hintPulseRef=useRef(null);
+  const[diff,setDiff]=useState("easy"),[puzzleNum,setPuzzleNum]=useState(1),[graph,setGraph]=useState(null);
+  const[drawnEdges,setDrawnEdges]=useState(new Set()),[path,setPath]=useState([]),[currentNode,setCurrentNode]=useState(null);
+  const[result,setResult]=useState(null),[flash,setFlash]=useState(false),[streak,setStreak]=useState(0);
+  const[hintNode,setHintNode]=useState(null),[hintPulse,setHintPulse]=useState(0),[hintCount,setHintCount]=useState(0);
+  const[timer,setTimer]=useState(0),[timerRunning,setTimerRunning]=useState(false),[history,setHistory]=useState([]);
+  useEffect(()=>{setGraph(generateGraph("easy"));},[]);
+  useEffect(()=>{if(timerRunning){timerRef.current=setInterval(()=>setTimer(t=>t+1),1000);}else{clearInterval(timerRef.current);}return()=>clearInterval(timerRef.current);},[timerRunning]);
+  useEffect(()=>{if(hintNode!==null){hintPulseRef.current=setInterval(()=>setHintPulse(p=>p+1),400);}else{clearInterval(hintPulseRef.current);setHintPulse(0);}return()=>clearInterval(hintPulseRef.current);},[hintNode]);
+  useEffect(()=>{
+    if(!graph||!canvasRef.current)return;
+    const cvs=canvasRef.current,ctx=cvs.getContext('2d');
+    ctx.clearRect(0,0,SZ,SZ);ctx.strokeStyle='rgba(255,255,255,0.03)';ctx.lineWidth=1;
+    for(let x=0;x<SZ;x+=30){ctx.beginPath();ctx.moveTo(x,0);ctx.lineTo(x,SZ);ctx.stroke();}
+    for(let y=0;y<SZ;y+=30){ctx.beginPath();ctx.moveTo(0,y);ctx.lineTo(SZ,y);ctx.stroke();}
+    const nodeR=idx=>(idx===currentNode?17:13);
+    const edgePts=(a,b)=>{
+      const ax=graph.nodes[a].x,ay=graph.nodes[a].y,bx=graph.nodes[b].x,by=graph.nodes[b].y;
+      const dx=bx-ax,dy=by-ay,dist=Math.hypot(dx,dy);
+      if(dist<1)return{x1:ax,y1:ay,x2:bx,y2:by};
+      const nx=dx/dist,ny=dy/dist;
+      return{x1:ax+nx*nodeR(a),y1:ay+ny*nodeR(a),x2:bx-nx*nodeR(b),y2:by-ny*nodeR(b)};
+    };
+    for(const[a,b]of graph.edges){
+      const drawn=drawnEdges.has(edgeKey(a,b));
+      const isHE=hintNode!==null&&((a===currentNode&&b===hintNode)||(b===currentNode&&a===hintNode));
+      const{x1,y1,x2,y2}=edgePts(a,b);
+      if(drawn){
+        ctx.beginPath();ctx.moveTo(x1,y1);ctx.lineTo(x2,y2);ctx.strokeStyle='rgba(0,255,180,0.15)';ctx.lineWidth=12;ctx.lineCap='round';ctx.stroke();
+        ctx.beginPath();ctx.moveTo(x1,y1);ctx.lineTo(x2,y2);ctx.strokeStyle='rgba(0,255,180,0.4)';ctx.lineWidth=6;ctx.stroke();
+        ctx.beginPath();ctx.moveTo(x1,y1);ctx.lineTo(x2,y2);ctx.strokeStyle='#00ffb3';ctx.lineWidth=2.5;ctx.stroke();
+      }else if(isHE){
+        const al=0.4+0.4*Math.sin(hintPulse*Math.PI*0.8);
+        ctx.beginPath();ctx.moveTo(x1,y1);ctx.lineTo(x2,y2);ctx.strokeStyle='rgba(255,220,0,'+(al*0.5)+')';ctx.lineWidth=10;ctx.lineCap='round';ctx.stroke();
+        ctx.beginPath();ctx.moveTo(x1,y1);ctx.lineTo(x2,y2);ctx.strokeStyle='rgba(255,220,0,'+(0.6+al*0.4)+')';ctx.lineWidth=2.5;ctx.setLineDash([8,5]);ctx.stroke();ctx.setLineDash([]);
+      }else{ctx.beginPath();ctx.moveTo(x1,y1);ctx.lineTo(x2,y2);ctx.strokeStyle='rgba(120,160,220,0.25)';ctx.lineWidth=2;ctx.lineCap='round';ctx.stroke();}
+    }
+    for(let i=0;i<path.length-1;i++){const{x1,y1,x2,y2}=edgePts(path[i],path[i+1]);ctx.beginPath();ctx.moveTo(x1,y1);ctx.lineTo(x2,y2);ctx.strokeStyle='rgba(0,255,200,0.6)';ctx.lineWidth=4;ctx.stroke();}
+    for(let i=0;i<graph.nodes.length;i++){
+      const{x,y}=graph.nodes[i],isCur=i===currentNode,isOdd=graph.adj[i].size%2!==0,isHT=i===hintNode&&currentNode!==null,r=isCur?15:10;
+      if(isCur){ctx.beginPath();ctx.arc(x,y,r+10,0,Math.PI*2);ctx.strokeStyle='rgba(255,220,100,0.2)';ctx.lineWidth=2;ctx.stroke();ctx.beginPath();ctx.arc(x,y,r+6,0,Math.PI*2);ctx.strokeStyle='rgba(255,220,100,0.35)';ctx.lineWidth=2;ctx.stroke();}
+      if(isHT){const p=0.3+0.3*Math.sin(hintPulse*Math.PI*0.8);ctx.beginPath();ctx.arc(x,y,r+9,0,Math.PI*2);ctx.strokeStyle='rgba(255,220,0,'+p+')';ctx.lineWidth=3;ctx.stroke();}
+      ctx.beginPath();ctx.arc(x,y,r+2,0,Math.PI*2);ctx.fillStyle='rgba(0,0,0,0.4)';ctx.fill();
+      const g=ctx.createRadialGradient(x-r*0.3,y-r*0.3,0,x,y,r);
+      if(isCur){g.addColorStop(0,'#fff8cc');g.addColorStop(1,'#ffaa00');}
+      else if(isHT){g.addColorStop(0,'#ffee88');g.addColorStop(1,'#bb8800');}
+      else if(isOdd){g.addColorStop(0,'#ff8aaa');g.addColorStop(1,'#cc1144');}
+      else{g.addColorStop(0,'#aaeeff');g.addColorStop(1,'#0088cc');}
+      ctx.beginPath();ctx.arc(x,y,r,0,Math.PI*2);ctx.fillStyle=g;ctx.fill();
+      ctx.strokeStyle='rgba(255,255,255,0.7)';ctx.lineWidth=1.5;ctx.stroke();
+      if(diff!=='hard'){ctx.fillStyle='rgba(255,255,255,0.9)';ctx.font='bold '+(isCur?10:8)+'px monospace';ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillText(graph.adj[i].size,x,y);}
+    }
+  },[graph,drawnEdges,path,currentNode,hintNode,hintPulse]);
+  const getScale=()=>{if(!canvasRef.current)return 1;const rect=canvasRef.current.getBoundingClientRect();return SZ/rect.width;};
+  const getNode=(cx,cy)=>{if(!graph)return null;const s=getScale(),x=cx*s,y=cy*s;for(let i=0;i<graph.nodes.length;i++){if(Math.hypot(graph.nodes[i].x-x,graph.nodes[i].y-y)<22)return i;}return null;};
+  const handleTap=(cx,cy)=>{
+    if(result)return;const node=getNode(cx,cy);if(node===null)return;
+    if(currentNode===null){setCurrentNode(node);setPath([node]);setHistory([]);setHintNode(null);return;}
+    if(node===currentNode)return;
+    if(!graph.adj[currentNode].has(node)){setFlash(true);setTimeout(()=>setFlash(false),350);return;}
+    const key=edgeKey(currentNode,node);
+    if(drawnEdges.has(key)){setFlash(true);setTimeout(()=>setFlash(false),350);return;}
+    if(path.length===1)setTimerRunning(true);
+    setHistory(h=>[...h,{drawnEdges:new Set(drawnEdges),path:[...path],currentNode}]);
+    const nd=new Set(drawnEdges);nd.add(key);
+    setDrawnEdges(nd);setPath([...path,node]);setCurrentNode(node);setHintNode(null);
+    if(nd.size===graph.edges.length){setStreak(s=>s+1);setTimerRunning(false);setTimeout(()=>setResult('success'),150);}
+    else{const cm=[...graph.adj[node]].some(nb=>!nd.has(edgeKey(node,nb)));if(!cm){setTimerRunning(false);setTimeout(()=>setResult('fail'),150);}}
+  };
+  const onClick=e=>{const r=canvasRef.current.getBoundingClientRect();handleTap(e.clientX-r.left,e.clientY-r.top);};
+  const onTouch=e=>{e.preventDefault();const r=canvasRef.current.getBoundingClientRect();const t=e.changedTouches[0];handleTap(t.clientX-r.left,t.clientY-r.top);};
+  const undo=()=>{if(!history.length||result)return;const p=history[history.length-1];setDrawnEdges(p.drawnEdges);setPath(p.path);setCurrentNode(p.currentNode);setHistory(h=>h.slice(0,-1));setHintNode(null);};
+  const showHint=()=>{if(!graph||currentNode===null||result)return;setHintNode(findHint(graph,currentNode,drawnEdges));setHintCount(c=>c+1);};
+  const newPuzzle=(d=diff)=>{setGraph(generateGraph(d));setDrawnEdges(new Set());setPath([]);setCurrentNode(null);setResult(null);setPuzzleNum(p=>p+1);setHintNode(null);setHintCount(0);setTimer(0);setTimerRunning(false);setHistory([]);};
+  const changeDiff=d=>{setDiff(d);setPuzzleNum(1);setStreak(0);setGraph(generateGraph(d));setDrawnEdges(new Set());setPath([]);setCurrentNode(null);setResult(null);setHintNode(null);setHintCount(0);setTimer(0);setTimerRunning(false);setHistory([]);};
+  const reset=()=>{setDrawnEdges(new Set());setPath([]);setCurrentNode(null);setResult(null);setHintNode(null);setTimer(0);setTimerRunning(false);setHistory([]);};
+  const fmt=s=>{const m=Math.floor(s/60);return m+':'+(s%60<10?'0':'')+(s%60);};
+  const edgeTotal=graph?graph.edges.length:0,progress=edgeTotal>0?Math.round(drawnEdges.size/edgeTotal*100):0;
+  const canUndo=history.length>0&&!result,canHint=currentNode!==null&&!result;
+  const s={btn:(active,col)=>({padding:'7px 13px',border:'1px solid rgba('+col+',0.3)',borderRadius:'6px',cursor:active?'pointer':'default',background:'rgba('+col+',0.06)',color:active?'#'+col.replace(',','').replace(',',''):'#334',fontFamily:'inherit',fontSize:'0.78rem',fontWeight:700,opacity:active?1:0.45})};
+  return(
+    <div style={{minHeight:'100vh',background:'#080e1a',display:'flex',flexDirection:'column',alignItems:'center',padding:'16px 12px',color:'#e0e8ff',fontFamily:'"Courier New",monospace',userSelect:'none'}}>
+      <div style={{textAlign:'center',marginBottom:'14px'}}>
+        <div style={{fontSize:'0.65rem',letterSpacing:'0.25em',color:'#4488aa',marginBottom:'3px'}}>EULER PATH PUZZLE</div>
+        <h1 style={{fontSize:'1.7rem',fontWeight:900,margin:0,background:'linear-gradient(135deg,#00ffcc,#0088ff,#aa44ff)',WebkitBackgroundClip:'text',WebkitTextFillColor:'transparent'}}>一筆書き</h1>
+        {streak>=3&&<div style={{fontSize:'0.72rem',color:'#ffcc00'}}>🔥 {streak}連続クリア！</div>}
+      </div>
+      <div style={{display:'flex',gap:'6px',marginBottom:'10px',flexWrap:'wrap',justifyContent:'center'}}>
+        {Object.entries(DIFF).map(([k,v])=>(<button key={k} onClick={()=>changeDiff(k)} style={{padding:'7px 13px',border:'none',borderRadius:'6px',cursor:'pointer',fontFamily:'inherit',fontSize:'0.78rem',fontWeight:700,background:diff===k?'linear-gradient(135deg,#0066cc,#0044aa)':'rgba(255,255,255,0.05)',color:diff===k?'#fff':'#88aacc',boxShadow:diff===k?'0 0 12px rgba(0,100,255,0.4)':'none'}}>{v.emoji} {v.label}</button>))}
+      </div>
+      <div style={{display:'flex',gap:'6px',marginBottom:'8px',fontSize:'0.73rem',flexWrap:'wrap',justifyContent:'center'}}>
+        {[['辺',drawnEdges.size+'/'+edgeTotal],['問題','#'+puzzleNum],['⏱',fmt(timer)],['進捗',progress+'%'],...(hintCount>0?[['💡','×'+hintCount]]:[])].map(([l,v])=>(<div key={l} style={{background:'rgba(0,150,255,0.08)',border:'1px solid rgba(0,150,255,0.15)',padding:'4px 10px',borderRadius:'4px'}}><span style={{color:'#4488aa'}}>{l} </span><span style={{color:'#88ddff',fontWeight:700}}>{v}</span></div>))}
+      </div>
+      <div style={{width:SZ+'px',maxWidth:'calc(100vw - 24px)',height:'4px',background:'rgba(255,255,255,0.08)',borderRadius:'2px',marginBottom:'8px',overflow:'hidden'}}>
+        <div style={{height:'100%',width:progress+'%',background:'linear-gradient(90deg,#00cc88,#0088ff)',borderRadius:'2px',transition:'width 0.3s'}}/>
+      </div>
+      <div style={{position:'relative',background:'#0a1428',border:flash?'2px solid #ff3355':'2px solid rgba(0,100,200,0.2)',borderRadius:'12px',boxShadow:flash?'0 0 20px rgba(255,50,80,0.4)':'0 0 30px rgba(0,50,150,0.3)',overflow:'hidden',width:SZ+'px',maxWidth:'calc(100vw - 24px)'}}>
+        <canvas ref={canvasRef} width={SZ} height={SZ} style={{display:'block',touchAction:'none',cursor:'crosshair',width:'100%',height:'auto'}} onClick={onClick} onTouchEnd={onTouch}/>
+        {result&&(<div style={{position:'absolute',inset:0,display:'flex',flexDirection:'column',alignItems:'center',justifyContent:'center',background:result==='success'?'rgba(0,30,20,0.92)':'rgba(30,0,10,0.92)',backdropFilter:'blur(4px)'}}>
+          <div style={{fontSize:'3.5rem',marginBottom:'8px'}}>{result==='success'?'✨':'💔'}</div>
+          <div style={{fontSize:'1.4rem',fontWeight:900,marginBottom:'4px',color:result==='success'?'#00ffaa':'#ff4466'}}>{result==='success'?'CLEAR!':'FAILED'}</div>
+          {result==='success'&&<div style={{fontSize:'0.82rem',color:'#66ddaa',marginBottom:'4px'}}>⏱ {fmt(timer)}{hintCount>0&&<span style={{color:'#aaa',marginLeft:'8px'}}>💡 ×{hintCount}</span>}</div>}
+          <div style={{fontSize:'0.78rem',color:'#aaa',marginBottom:'20px'}}>{result==='success'?'全'+edgeTotal+'辺 一筆書き達成！':'行き詰まりました…'}</div>
+          <div style={{display:'flex',gap:'8px'}}>
+            {result==='fail'&&<button onClick={reset} style={{padding:'9px 16px',border:'1px solid #446',borderRadius:'6px',cursor:'pointer',background:'rgba(255,255,255,0.05)',color:'#aac',fontFamily:'inherit',fontWeight:700,fontSize:'0.8rem'}}>↩ やり直し</button>}
+            <button onClick={()=>newPuzzle(diff)} style={{padding:'9px 16px',border:'none',borderRadius:'6px',cursor:'pointer',background:'linear-gradient(135deg,#00cc88,#0066ff)',color:'#fff',fontFamily:'inherit',fontWeight:700,fontSize:'0.8rem',boxShadow:'0 0 15px rgba(0,150,200,0.4)'}}>次の問題 →</button>
+          </div>
+        </div>)}
+      </div>
+      <div style={{display:'flex',gap:'7px',marginTop:'10px',flexWrap:'wrap',justifyContent:'center'}}>
+        <button onClick={()=>newPuzzle(diff)} style={{padding:'7px 13px',border:'1px solid rgba(0,150,255,0.3)',borderRadius:'6px',cursor:'pointer',background:'rgba(0,100,200,0.1)',color:'#88ccff',fontFamily:'inherit',fontSize:'0.78rem',fontWeight:700}}>🎲 新しい問題</button>
+        <button onClick={undo} disabled={!canUndo} style={{padding:'7px 13px',border:'1px solid rgba(255,200,0,0.3)',borderRadius:'6px',cursor:canUndo?'pointer':'default',background:'rgba(255,200,0,0.06)',color:canUndo?'#ddaa00':'#334',fontFamily:'inherit',fontSize:'0.78rem',fontWeight:700,opacity:canUndo?1:0.45}}>↩ 一手戻す</button>
+        <button onClick={showHint} disabled={!canHint} style={{padding:'7px 13px',border:'1px solid rgba(255,220,0,0.3)',borderRadius:'6px',cursor:canHint?'pointer':'default',background:hintNode!==null?'rgba(255,220,0,0.12)':'rgba(255,220,0,0.06)',color:canHint?'#ffdd44':'#334',fontFamily:'inherit',fontSize:'0.78rem',fontWeight:700,opacity:canHint?1:0.45}}>💡 ヒント</button>
+        <button onClick={reset} style={{padding:'7px 13px',border:'1px solid rgba(255,255,255,0.1)',borderRadius:'6px',cursor:'pointer',background:'rgba(255,255,255,0.04)',color:'#aaa',fontFamily:'inherit',fontSize:'0.78rem'}}>🔄 やり直し</button>
+      </div>
+      <div style={{display:'flex',gap:'10px',marginTop:'10px',fontSize:'0.7rem',flexWrap:'wrap',justifyContent:'center'}}>
+        {[['#ffaa00','現在地'],['#cc1144','奇数次'],['#0088cc','偶数次'],['#00ffb3','通過済み'],['#ccaa00','ヒント']].map(([c,l])=>(<span key={l} style={{display:'flex',alignItems:'center',gap:'4px'}}><span style={{width:9,height:9,borderRadius:'50%',background:c,display:'inline-block',boxShadow:'0 0 5px '+c}}/><span style={{color:'#556'}}>{l}</span></span>))}
+      </div>
+      <p style={{marginTop:'6px',fontSize:'0.68rem',color:'#334',textAlign:'center'}}>頂点をタップして順につなごう</p>
+    </div>
+  );
+}
+ReactDOM.createRoot(document.getElementById('root')).render(<App />);
+</script>
+</body>
+</html>
